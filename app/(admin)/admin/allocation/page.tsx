@@ -143,98 +143,281 @@ export default function AdminAllocationPage() {
     }
   };
 
+  // Safe UTC date formatter so YYYY-MM-DD / ISO dates never shift due to local timezone
+  const formatPeriodDate = (dateInput: string | Date, pattern = 'MMM d, yyyy') => {
+    if (!dateInput) return '-';
+    const iso = typeof dateInput === 'string' ? dateInput : dateInput.toISOString();
+    const datePart = iso.slice(0, 10);
+    const [y, m, d] = datePart.split('-').map(Number);
+    if (!y || !m || !d) return format(new Date(dateInput), pattern);
+    return format(new Date(y, m - 1, d), pattern);
+  };
+
   // Step 3: Generate & Download Official Settlement PDF
   const handleDownloadPDF = (data: any) => {
     try {
-      const doc = new jsPDF();
+      const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
       const budget = Number(data.totalBudget || 0);
       const points = Number(data.totalPointsUsed || 0);
       const pointPrice = Number(data.pointPrice || 0);
       const breakdown = data.userBreakdown || [];
 
-      // Document Header
-      doc.setFillColor(26, 26, 46); // #1A1A2E
-      doc.rect(0, 0, 210, 36, 'F');
+      const fromStr = formatPeriodDate(data.dateFrom || dateFrom, 'MMM d, yyyy');
+      const toStr = formatPeriodDate(data.dateTo || dateTo, 'MMM d, yyyy');
+      const isFinalized = data.status === 'closed' || Boolean(data.settledAt);
 
+      // 1. Vibrant Header Banner
+      doc.setFillColor(26, 26, 46); // Deep Navy #1A1A2E
+      doc.rect(0, 0, 210, 44, 'F');
+
+      // Warm Orange Bottom Accent Strip on Header
+      doc.setFillColor(230, 126, 34); // #E67E22
+      doc.rect(0, 42, 210, 2.5, 'F');
+
+      // Left Orange Vertical Accent Bar
+      doc.setFillColor(230, 126, 34);
+      doc.rect(14, 10, 2.5, 16, 'F');
+
+      // Brand Title & Subtitle
       doc.setTextColor(255, 255, 255);
-      doc.setFontSize(18);
+      doc.setFontSize(17);
       doc.setFont('helvetica', 'bold');
-      doc.text('CHAMMERY MEAL MANAGEMENT', 14, 18);
+      doc.text('CHAMMERY MEAL MANAGEMENT', 19.5, 16.5);
 
-      doc.setFontSize(10);
+      doc.setFontSize(9.5);
       doc.setFont('helvetica', 'normal');
-      doc.setTextColor(255, 218, 185); // #FFDAB9
-      doc.text(`Monthly Allocation & Expense Settlement Report`, 14, 27);
+      doc.setTextColor(255, 218, 185); // Warm Peach #FFDAB9
+      doc.text('Monthly Mess Allocation & Expense Settlement Report', 19.5, 23);
 
+      // Status Pill (Top Right)
+      if (isFinalized) {
+        doc.setFillColor(39, 174, 96); // Emerald #27AE60
+      } else {
+        doc.setFillColor(230, 126, 34); // Amber #E67E22
+      }
+      doc.roundedRect(166, 10, 30, 7, 2, 2, 'F');
       doc.setTextColor(255, 255, 255);
-      doc.setFontSize(9);
-      doc.text(`Generated: ${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`, 140, 27);
-
-      // Period & Summary KPI Box
-      let yPos = 44;
-      doc.setTextColor(26, 26, 46);
-      doc.setFontSize(11);
+      doc.setFontSize(8);
       doc.setFont('helvetica', 'bold');
-      doc.text(`SETTLEMENT PERIOD: ${format(new Date(data.dateFrom), 'MMM d, yyyy')} — ${format(new Date(data.dateTo), 'MMM d, yyyy')}`, 14, yPos);
+      doc.text(isFinalized ? 'FINALIZED' : 'ESTIMATE', 181, 14.8, { align: 'center' });
 
-      autoTable(doc, {
-        startY: yPos + 4,
-        head: [['Total Chammery Budget', 'Total Points Consumed', 'Calculated 1 Point Price', 'Staff Users Settled']],
-        body: [
-          [
-            `LKR ${budget.toLocaleString('en-US', { minimumFractionDigits: 2 })}`,
-            `${points} pts`,
-            `LKR ${pointPrice.toFixed(2)} / pt`,
-            `${breakdown.length} Staff Members`,
-          ],
-        ],
-        theme: 'striped',
-        headStyles: { fillColor: [230, 126, 34], textColor: 255, fontStyle: 'bold' },
-        styles: { fontSize: 10, cellPadding: 4, halign: 'center' },
+      // Generated timestamp (Top Right below pill)
+      doc.setTextColor(200, 205, 220);
+      doc.setFontSize(7.5);
+      doc.setFont('helvetica', 'normal');
+      doc.text(
+        `Generated: ${format(new Date(), 'MMM d, yyyy hh:mm a')}`,
+        196,
+        23,
+        { align: 'right' }
+      );
+
+      // Prominent Settlement Period Pill inside Header
+      doc.setFillColor(44, 44, 78); // Lighter Navy #2C2C4E
+      doc.roundedRect(14, 28.5, 182, 9.5, 2, 2, 'F');
+      doc.setDrawColor(230, 126, 34);
+      doc.setLineWidth(0.4);
+      doc.roundedRect(14, 28.5, 182, 9.5, 2, 2, 'S');
+
+      doc.setTextColor(255, 210, 140);
+      doc.setFontSize(9.5);
+      doc.setFont('helvetica', 'bold');
+      doc.text(`SETTLEMENT PERIOD: ${fromStr}  -  ${toStr}`, 105, 34.6, { align: 'center' });
+
+      // 2. Colorful KPI Summary Cards (4 Boxes)
+      const cardY = 51;
+      const cardH = 20;
+      const cardW = 43.5;
+      const gap = 2.66;
+
+      const kpiCards = [
+        {
+          label: 'CHAMMEREY BUDGET',
+          value: `LKR ${budget.toLocaleString('en-US', { minimumFractionDigits: 2 })}`,
+          bg: [235, 245, 251] as [number, number, number],
+          border: [41, 128, 185] as [number, number, number],
+          text: [21, 67, 96] as [number, number, number],
+        },
+        {
+          label: 'TOTAL POINTS USED',
+          value: `${points} pts`,
+          bg: [254, 245, 231] as [number, number, number],
+          border: [230, 126, 34] as [number, number, number],
+          text: [186, 74, 0] as [number, number, number],
+        },
+        {
+          label: '1 POINT PRICE',
+          value: `LKR ${pointPrice.toFixed(2)}`,
+          bg: [245, 238, 248] as [number, number, number],
+          border: [142, 68, 173] as [number, number, number],
+          text: [91, 44, 111] as [number, number, number],
+        },
+        {
+          label: 'STAFF SETTLED',
+          value: `${breakdown.length} Members`,
+          bg: [234, 250, 241] as [number, number, number],
+          border: [39, 174, 96] as [number, number, number],
+          text: [25, 111, 61] as [number, number, number],
+        },
+      ];
+
+      kpiCards[0].label = 'CHAMMERY BUDGET';
+
+      kpiCards.forEach((card, i) => {
+        const x = 14 + i * (cardW + gap);
+        doc.setFillColor(...card.bg);
+        doc.setDrawColor(...card.border);
+        doc.setLineWidth(0.5);
+        doc.roundedRect(x, cardY, cardW, cardH, 2.5, 2.5, 'FD');
+
+        // Top colored bar inside card
+        doc.setFillColor(...card.border);
+        doc.rect(x, cardY, cardW, 2.2, 'F');
+
+        doc.setTextColor(100, 105, 115);
+        doc.setFontSize(7);
+        doc.setFont('helvetica', 'bold');
+        doc.text(card.label, x + cardW / 2, cardY + 7.5, { align: 'center' });
+
+        doc.setTextColor(...card.text);
+        doc.setFontSize(10.5);
+        doc.setFont('helvetica', 'bold');
+        doc.text(card.value, x + cardW / 2, cardY + 15, { align: 'center' });
       });
 
-      // Individual Master Roster Table
-      const finalY = (doc as any).lastAutoTable.finalY + 10;
+      // 3. Individual Master Roster Table (NO Email Column)
+      const tableStartY = 79;
+      doc.setFillColor(230, 126, 34);
+      doc.rect(14, tableStartY - 3.5, 3, 4.5, 'F');
       doc.setFontSize(11);
       doc.setFont('helvetica', 'bold');
       doc.setTextColor(26, 26, 46);
-      doc.text('INDIVIDUAL STAFF MEAL DEDUCTIONS & BALANCES', 14, finalY);
+      doc.text('STAFF MEAL DEDUCTIONS & BALANCE STATEMENT', 19, tableStartY);
 
-      const tableData = breakdown.map((u: any, idx: number) => {
+      let totalDeductionSum = 0;
+      const tableData: any[] = breakdown.map((u: any, idx: number) => {
         const isDeficit = (u.newBalance ?? 0) <= 0;
+        const deduction = Number(u.deductionAmount || 0);
+        totalDeductionSum += deduction;
         return [
           idx + 1,
           u.name || 'Staff Member',
-          u.email || 'N/A',
           `${u.pointsUsed || 0} pts`,
-          `LKR ${(u.deductionAmount || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}`,
-          `LKR ${(u.previousBalance || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}`,
-          `LKR ${(u.newBalance || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}`,
+          `LKR ${deduction.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+          `LKR ${(u.previousBalance || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+          `LKR ${(u.newBalance || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
           isDeficit ? 'DEFICIT' : 'ACTIVE',
         ];
       });
 
-      autoTable(doc, {
-        startY: finalY + 4,
-        head: [['#', 'Staff Name', 'Email', 'Points', 'Meal Cost', 'Prev Balance', 'New Balance', 'Status']],
-        body: tableData.length > 0 ? tableData : [['-', 'No active users found', '-', '-', '-', '-', '-', '-']],
-        theme: 'striped',
-        headStyles: { fillColor: [26, 26, 46], textColor: 255, fontStyle: 'bold' },
-        styles: { fontSize: 8.5, cellPadding: 3 },
-      });
-
-      // Footer sign-off
-      const endY = (doc as any).lastAutoTable.finalY + 16;
-      if (endY < 270) {
-        doc.setFontSize(9);
-        doc.setFont('helvetica', 'italic');
-        doc.setTextColor(120, 120, 120);
-        doc.text('Prepared By: ______________________      Authorized By: ______________________', 14, endY);
+      if (tableData.length > 0) {
+        tableData.push([
+          '',
+          'TOTAL SUMMARY',
+          `${points} pts`,
+          `LKR ${totalDeductionSum.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+          '-',
+          '-',
+          `${breakdown.length} Staff`,
+        ]);
       }
 
-      const fileDate = format(new Date(data.dateFrom), 'yyyy-MM');
+      autoTable(doc, {
+        startY: tableStartY + 4,
+        head: [['#', 'Staff Member', 'Points', 'Meal Cost', 'Prev Balance', 'New Balance', 'Status']],
+        body: tableData.length > 0 ? tableData : [['-', 'No active staff records found', '-', '-', '-', '-', '-']],
+        theme: 'grid',
+        headStyles: {
+          fillColor: [26, 26, 46],
+          textColor: [255, 255, 255],
+          fontStyle: 'bold',
+          fontSize: 9,
+          halign: 'center',
+          cellPadding: 3.5,
+        },
+        styles: {
+          fontSize: 8.8,
+          cellPadding: 3.2,
+          lineColor: [235, 225, 215],
+          lineWidth: 0.2,
+          valign: 'middle',
+        },
+        alternateRowStyles: {
+          fillColor: [255, 249, 243],
+        },
+        columnStyles: {
+          0: { halign: 'center', cellWidth: 10 },
+          1: { halign: 'left', fontStyle: 'bold', textColor: [26, 26, 46] },
+          2: { halign: 'center', cellWidth: 20, fontStyle: 'bold', textColor: [211, 84, 0] },
+          3: { halign: 'right', cellWidth: 32, fontStyle: 'bold', textColor: [26, 26, 46] },
+          4: { halign: 'right', cellWidth: 32, textColor: [90, 95, 105] },
+          5: { halign: 'right', cellWidth: 32, fontStyle: 'bold' },
+          6: { halign: 'center', cellWidth: 22, fontStyle: 'bold' },
+        },
+        didParseCell: (hookData) => {
+          if (hookData.section !== 'body') return;
+          const isTotalRow = tableData.length > 1 && hookData.row.index === tableData.length - 1;
+
+          if (isTotalRow) {
+            hookData.cell.styles.fillColor = [230, 126, 34];
+            hookData.cell.styles.textColor = [255, 255, 255];
+            hookData.cell.styles.fontStyle = 'bold';
+            return;
+          }
+
+          const rowRaw = hookData.row.raw as any[];
+          const statusVal = rowRaw?.[6];
+          const isDeficitRow = statusVal === 'DEFICIT';
+
+          // Color-code New Balance column
+          if (hookData.column.index === 5) {
+            hookData.cell.styles.textColor = isDeficitRow ? [192, 57, 43] : [39, 174, 96];
+          }
+
+          // Color-code Status column badge
+          if (hookData.column.index === 6) {
+            if (isDeficitRow) {
+              hookData.cell.styles.fillColor = [250, 219, 216];
+              hookData.cell.styles.textColor = [169, 50, 38];
+            } else if (statusVal === 'ACTIVE') {
+              hookData.cell.styles.fillColor = [212, 239, 223];
+              hookData.cell.styles.textColor = [25, 111, 61];
+            }
+          }
+        },
+      });
+
+      // 4. Sign-off & Page Footer
+      const totalPages = doc.getNumberOfPages();
+      for (let p = 1; p <= totalPages; p++) {
+        doc.setPage(p);
+        doc.setFontSize(8);
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(140, 140, 150);
+        doc.text(
+          `Chammery Meal Management  |  Settlement Period: ${fromStr} - ${toStr}`,
+          14,
+          288
+        );
+        doc.text(`Page ${p} of ${totalPages}`, 196, 288, { align: 'right' });
+      }
+
+      doc.setPage(totalPages);
+      const endY = (doc as any).lastAutoTable.finalY + 18;
+      if (endY < 272) {
+        doc.setDrawColor(200, 200, 210);
+        doc.line(14, endY, 75, endY);
+        doc.line(130, endY, 195, endY);
+        doc.setFontSize(8.5);
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(80, 85, 95);
+        doc.text('Prepared By (Admin)', 14, endY + 5);
+        doc.text('Authorized By (Management)', 130, endY + 5);
+      }
+
+      const fileDate = formatPeriodDate(data.dateFrom || dateFrom, 'yyyy-MM');
       doc.save(`Chammery_Monthly_Settlement_${fileDate}.pdf`);
-      toast.success('Official Settlement Report (PDF) downloaded!');
+      toast.success('Colorful Settlement Report (PDF) downloaded!');
     } catch (err: any) {
       console.error(err);
       toast.error('Failed to generate PDF report');
@@ -362,7 +545,7 @@ export default function AdminAllocationPage() {
                 Settlement Estimation
               </span>
               <h3 className="font-extrabold text-base text-[#1A1A2E] mt-1">
-                Settlement Results: {format(new Date(preview.dateFrom), 'MMM d, yyyy')} to {format(new Date(preview.dateTo), 'MMM d, yyyy')}
+                Settlement Results: {formatPeriodDate(preview.dateFrom, 'MMM d, yyyy')} - {formatPeriodDate(preview.dateTo, 'MMM d, yyyy')}
               </h3>
             </div>
 
@@ -494,7 +677,7 @@ export default function AdminAllocationPage() {
                 Finalize & Deduct Balances?
               </h3>
               <p className="text-xs text-gray-600 mt-2 leading-relaxed">
-                This will deduct <strong>LKR {preview?.pointPrice?.toFixed(2)}</strong> per point from every staff member’s account for period <strong>{format(new Date(preview?.dateFrom), 'MMM d')} - {format(new Date(preview?.dateTo), 'MMM d, yyyy')}</strong>.
+                This will deduct <strong>LKR {preview?.pointPrice?.toFixed(2)}</strong> per point from every staff member’s account for period <strong>{formatPeriodDate(preview?.dateFrom, 'MMM d')} - {formatPeriodDate(preview?.dateTo, 'MMM d, yyyy')}</strong>.
               </p>
 
               <div className="mt-4 p-3 rounded-2xl bg-[#FFF8F0] border border-[#F5E6D3] text-xs space-y-1 text-left">
@@ -559,14 +742,14 @@ export default function AdminAllocationPage() {
                 <div>
                   <div className="flex items-center gap-2">
                     <span className="font-black text-sm text-[#1A1A2E]">
-                      {format(new Date(alloc.dateFrom), 'MMMM yyyy')} Settlement
+                      {formatPeriodDate(alloc.dateFrom, 'MMMM yyyy')} Settlement
                     </span>
                     <span className="text-[9px] font-black px-2 py-0.5 rounded-full uppercase bg-[#27AE60]/10 text-[#27AE60]">
                       {alloc.status || 'closed'}
                     </span>
                   </div>
                   <p className="text-gray-500 mt-0.5">
-                    Period: {format(new Date(alloc.dateFrom), 'MMM d')} to {format(new Date(alloc.dateTo), 'MMM d, yyyy')}
+                    Period: {formatPeriodDate(alloc.dateFrom, 'MMM d, yyyy')} - {formatPeriodDate(alloc.dateTo, 'MMM d, yyyy')}
                   </p>
                   <div className="flex items-center gap-2 mt-1.5 text-[11px]">
                     <span className="font-semibold text-gray-500">
