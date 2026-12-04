@@ -20,10 +20,13 @@ import {
   CheckCircle2,
   Calendar,
   WalletCards,
-  ArrowRight
+  ArrowRight,
+  History,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 import { format } from 'date-fns';
-import { formatCurrency } from '@/lib/utils';
+import { formatCurrency, getSriLankaDateString } from '@/lib/utils';
 
 export default function AdminDashboardPage() {
   const { data: session, status } = useSession();
@@ -42,9 +45,8 @@ export default function AdminDashboardPage() {
     todayDinner: 0,
     todayTotalRequests: 0,
     monthlyPointsUsed: 0,
-    allPointsToToday: 0,
-    mealPointsToToday: 0,
-    adjustmentPointsToToday: 0,
+    monthlyMealPoints: 0,
+    monthlyAdjustmentPoints: 0,
   });
 
   const [treasury, setTreasury] = useState({
@@ -52,11 +54,12 @@ export default function AdminDashboardPage() {
     currentAllocationBudget: 0,
     availableBalance: 0,
     staffCount: 0,
-    allPointsToToday: 0,
     totalPointsThisMonth: 0,
     estimatedPointPrice: 0,
   });
 
+  const [previousMonths, setPreviousMonths] = useState<any[]>([]);
+  const [showPreviousMonths, setShowPreviousMonths] = useState(true);
   const [cutoffs, setCutoffs] = useState<any>(null);
   const [loading, setLoading] = useState(true);
 
@@ -64,14 +67,14 @@ export default function AdminDashboardPage() {
     async function loadDashboard() {
       try {
         setLoading(true);
-        const todayStr = new Date().toISOString().split('T')[0];
+        const todayStr = getSriLankaDateString(new Date());
         const currentMonth = todayStr.slice(0, 7);
 
         const [usersRes, dailyRes, cutoffRes, treasuryRes, mealsRes] = await Promise.all([
           fetch('/api/users'),
           fetch(`/api/reports?type=daily&date=${todayStr}`),
           fetch('/api/settings/cutoff'),
-          fetch('/api/admin/treasury'),
+          fetch(`/api/admin/treasury?month=${currentMonth}`),
           fetch(`/api/meals?all=true&month=${currentMonth}`),
         ]);
 
@@ -93,14 +96,11 @@ export default function AdminDashboardPage() {
           safeParse(mealsRes, { requests: [] }),
         ]);
 
-        const monthlyMealPoints = (mealsData.requests || [])
+        const monthlyMealPts = treasuryData?.treasury?.mealPointsThisMonth ?? (mealsData.requests || [])
           .filter((m: any) => m.status !== 'cancelled')
           .reduce((sum: number, m: any) => sum + (m.totalPoints || 0), 0);
-        const monthlyTotalPoints = monthlyMealPoints + (mealsData.totalAdjustmentPoints || 0);
-
-        const totalPointsToToday = treasuryData?.treasury?.allPointsToToday ?? monthlyTotalPoints;
-        const totalMealPts = treasuryData?.treasury?.allMealPointsToToday ?? monthlyMealPoints;
-        const totalAdjPts = treasuryData?.treasury?.allAdjustmentPointsToToday ?? (mealsData.totalAdjustmentPoints || 0);
+        const monthlyAdjPts = treasuryData?.treasury?.adjustmentPointsThisMonth ?? (mealsData.totalAdjustmentPoints || 0);
+        const monthlyTotalPoints = treasuryData?.treasury?.totalPointsThisMonth ?? (monthlyMealPts + monthlyAdjPts);
 
         setStats({
           totalUsers: usersData.users ? usersData.users.length : 0,
@@ -108,14 +108,16 @@ export default function AdminDashboardPage() {
           todayLunch: dailyData.counts ? dailyData.counts.lunch : 0,
           todayDinner: dailyData.counts ? dailyData.counts.dinner : 0,
           todayTotalRequests: dailyData.counts ? dailyData.counts.totalPoints : 0,
-          monthlyPointsUsed: treasuryData?.treasury?.totalPointsThisMonth ?? monthlyTotalPoints,
-          allPointsToToday: totalPointsToToday,
-          mealPointsToToday: totalMealPts,
-          adjustmentPointsToToday: totalAdjPts,
+          monthlyPointsUsed: monthlyTotalPoints,
+          monthlyMealPoints: monthlyMealPts,
+          monthlyAdjustmentPoints: monthlyAdjPts,
         });
 
         if (treasuryData.success && treasuryData.treasury) {
           setTreasury(treasuryData.treasury);
+        }
+        if (treasuryData.success && Array.isArray(treasuryData.previousMonthsHistory)) {
+          setPreviousMonths(treasuryData.previousMonthsHistory);
         }
 
         if (cutoffData.success) {
@@ -230,14 +232,16 @@ export default function AdminDashboardPage() {
             </span>
           </div>
 
-          {/* Box 4: All Points Count to Today */}
+          {/* Box 4: This Month Points Count Only */}
           <div className="p-3.5 rounded-2xl bg-white/10 border border-white/10">
             <span className="text-[11px] font-bold text-[#FFDAB9] uppercase block flex items-center justify-between">
-              <span>All Points to Today</span>
-              <span className="text-[9px] bg-[#E67E22] text-white px-1.5 py-0.2 rounded font-bold">TOTAL</span>
+              <span>This Month Points</span>
+              <span className="text-[9px] bg-[#E67E22] text-white px-1.5 py-0.2 rounded font-bold uppercase">
+                {format(new Date(), 'MMM yyyy')}
+              </span>
             </span>
             <span className="text-xl sm:text-2xl font-black text-white mt-1 block">
-              {stats.allPointsToToday} <span className="text-sm font-semibold text-[#FFDAB9]">pts</span>
+              {stats.monthlyPointsUsed} <span className="text-sm font-semibold text-[#FFDAB9]">pts</span>
             </span>
             <span className="text-[10px] text-gray-300 mt-0.5 block">
               Est. 1 pt = LKR {treasury.estimatedPointPrice > 0 ? treasury.estimatedPointPrice.toFixed(2) : '0.00'}
@@ -301,7 +305,7 @@ export default function AdminDashboardPage() {
           </div>
         </motion.div>
 
-        {/* All Points Consumed to Today */}
+        {/* This Month Total Points Consumed */}
         <motion.div
           initial={{ y: 10, opacity: 0 }}
           animate={{ y: 0, opacity: 1 }}
@@ -311,31 +315,115 @@ export default function AdminDashboardPage() {
           <div>
             <div className="flex items-center gap-1.5">
               <span className="text-xs font-bold text-gray-500 uppercase tracking-wider">
-                All Points to Today
+                This Month Points
               </span>
               <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded-full bg-[#E67E22]/15 text-[#E67E22]">
-                Active Cycle
+                {format(new Date(), 'MMM yyyy')}
               </span>
             </div>
             <div className="text-2xl font-black text-[#1A1A2E] mt-1 flex items-baseline gap-1">
-              <span>{stats.allPointsToToday}</span>
-              <span className="text-xs font-semibold text-[#8B4513]">total pts</span>
+              <span>{stats.monthlyPointsUsed}</span>
+              <span className="text-xs font-semibold text-[#8B4513]">pts this month</span>
             </div>
             <div className="text-[10px] text-gray-400 mt-0.5">
-              {stats.adjustmentPointsToToday} manual adj + {stats.mealPointsToToday} meal orders
+              {stats.monthlyAdjustmentPoints} manual adj + {stats.monthlyMealPoints} meal orders
             </div>
-            <Link
-              href="/admin/treasury"
+            <button
+              type="button"
+              onClick={() => {
+                setShowPreviousMonths(true);
+                document.getElementById('previous-months-points')?.scrollIntoView({ behavior: 'smooth' });
+              }}
               className="text-[11px] font-bold text-[#E67E22] hover:underline flex items-center gap-0.5 mt-2"
             >
-              <span>View points breakdown</span>
+              <span>View previous months ({previousMonths.length})</span>
               <ArrowUpRight size={12} />
-            </Link>
+            </button>
           </div>
           <div className="w-12 h-12 rounded-2xl bg-[#8B4513]/10 text-[#8B4513] flex items-center justify-center font-bold">
             <Sparkles size={24} />
           </div>
         </motion.div>
+      </div>
+
+      {/* Previous Months Point Counts Section */}
+      <div id="previous-months-points" className="bg-white p-5 sm:p-6 rounded-3xl border border-[#F5E6D3] shadow-sm mb-6">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-2xl bg-[#FFF8F0] border border-[#F5E6D3] text-[#E67E22] flex items-center justify-center">
+              <History size={18} />
+            </div>
+            <div>
+              <h3 className="font-extrabold text-sm sm:text-base text-[#1A1A2E]">
+                Previous Months Point Counts
+              </h3>
+              <p className="text-[11px] text-gray-500">
+                Historical monthly meal points recorded before {format(new Date(), 'MMMM yyyy')}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowPreviousMonths(!showPreviousMonths)}
+            className="text-xs font-bold px-3 py-1.5 rounded-xl bg-[#FFF8F0] hover:bg-[#F5E6D3] border border-[#F5E6D3] text-[#1A1A2E] flex items-center gap-1 transition"
+          >
+            <span>{showPreviousMonths ? 'Hide' : 'Show'}</span>
+            {showPreviousMonths ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+          </button>
+        </div>
+
+        {showPreviousMonths && (
+          <div className="mt-4 pt-4 border-t border-[#F5E6D3]/60">
+            {previousMonths.length === 0 ? (
+              <div className="py-6 text-center text-xs text-gray-400 bg-[#FFF8F0]/40 rounded-2xl border border-dashed border-[#F5E6D3]">
+                No previous months point records found yet.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {previousMonths.map((pm) => (
+                  <Link
+                    key={pm.month}
+                    href={`/admin/treasury?month=${pm.month}`}
+                    className="p-4 rounded-2xl bg-[#FFF8F0]/70 hover:bg-[#FFF8F0] border border-[#F5E6D3] hover:border-[#E67E22] transition flex items-center justify-between gap-3 group"
+                  >
+                    <div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-extrabold text-xs sm:text-sm text-[#1A1A2E]">
+                          {pm.label}
+                        </span>
+                        <span
+                          className={`text-[9px] font-black px-1.5 py-0.5 rounded-full uppercase ${
+                            pm.isSettled
+                              ? 'bg-[#27AE60]/15 text-[#27AE60]'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {pm.isSettled ? 'Settled' : 'Open'}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-gray-500 mt-1">
+                        {pm.adjustmentPoints} manual adj + {pm.mealPoints} meal orders
+                      </p>
+                      {pm.isSettled && pm.pointPrice > 0 && (
+                        <p className="text-[10px] text-amber-700 font-semibold mt-0.5">
+                          1 pt = LKR {Number(pm.pointPrice).toFixed(2)}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="text-right">
+                      <span className="text-lg sm:text-xl font-black text-[#E67E22] block leading-none">
+                        {pm.totalPoints}
+                      </span>
+                      <span className="text-[10px] font-bold text-[#8B4513] uppercase">pts</span>
+                    </div>
+                  </Link>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Today's Kitchen Production Summary */}
@@ -398,10 +486,10 @@ export default function AdminDashboardPage() {
         <div className="mt-4 pt-3 border-t border-[#F5E6D3]/60 flex items-center justify-between flex-wrap gap-2 text-xs">
           <span className="text-gray-500 font-medium flex items-center gap-1.5">
             <Sparkles size={14} className="text-[#E67E22]" />
-            Cumulative Staff Points Consumed to Date:
+            {format(new Date(), 'MMMM yyyy')} Staff Points Consumed (This Month):
           </span>
           <span className="font-extrabold text-[#1A1A2E] bg-[#FFF8F0] px-3 py-1 rounded-xl border border-[#F5E6D3]">
-            <span className="text-[#E67E22] font-black">{stats.allPointsToToday}</span> Total Points (Nov 8 – Today)
+            <span className="text-[#E67E22] font-black">{stats.monthlyPointsUsed}</span> Points ({format(new Date(), 'MMM yyyy')})
           </span>
         </div>
       </div>

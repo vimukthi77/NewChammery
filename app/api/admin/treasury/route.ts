@@ -6,7 +6,7 @@ import User from '@/lib/models/User';
 import MonthlyAllocation from '@/lib/models/MonthlyAllocation';
 import MealRequest from '@/lib/models/MealRequest';
 import Topup from '@/lib/models/Topup';
-import { normalizeDate } from '@/lib/utils';
+import { normalizeDate, getSriLankaDateString } from '@/lib/utils';
 
 export const dynamic = 'force-dynamic';
 
@@ -20,7 +20,8 @@ export async function GET(req: Request) {
     await connectDB();
 
     const { searchParams } = new URL(req.url);
-    const monthParam = searchParams.get('month') || new Date().toISOString().slice(0, 7);
+    const currentSriLankaMonth = getSriLankaDateString(new Date()).slice(0, 7);
+    const monthParam = searchParams.get('month') || currentSriLankaMonth;
 
     // 1. Fetch all active staff users
     const staffUsers = await User.find({ role: 'user', isActive: true }).select('name email balance startDate createdAt');
@@ -31,7 +32,7 @@ export async function GET(req: Request) {
     // 3. Find current month's allocation or latest allocation budget
     const [year, monthNum] = monthParam.split('-').map(Number);
     const startOfMonth = new Date(Date.UTC(year, monthNum - 1, 1, 0, 0, 0));
-    const endOfMonth = new Date(Date.UTC(year, monthNum, 0, 23, 59, 59));
+    const endOfMonth = new Date(Date.UTC(year, monthNum, 0, 23, 59, 59, 999));
 
     let allocation = await MonthlyAllocation.findOne({
       $or: [
@@ -51,7 +52,7 @@ export async function GET(req: Request) {
     // Formula: Total User Balances Pool - Chammery Allocated Amount
     const availableBalance = totalStaffBalance - currentAllocationBudget;
 
-    // 5. Query this month's meal points
+    // 5. Query ONLY the requested/current month's meal points
     const mealQuery = {
       date: { $gte: startOfMonth, $lte: endOfMonth },
       status: { $ne: 'cancelled' },
@@ -68,14 +69,14 @@ export async function GET(req: Request) {
     ]);
 
     const userPointsMap: Record<string, number> = {};
-    let totalPointsThisMonth = 0;
+    let mealPointsThisMonth = 0;
     mealAgg.forEach((m) => {
       const pts = m.totalPoints || 0;
       userPointsMap[m._id.toString()] = pts;
-      totalPointsThisMonth += pts;
+      mealPointsThisMonth += pts;
     });
 
-    // Also include any manual points adjustments for this month
+    // Also include any manual points adjustments for this month ONLY
     const topupPointsAgg = await Topup.aggregate([
       {
         $match: {
@@ -91,19 +92,115 @@ export async function GET(req: Request) {
       },
     ]);
 
+    let adjustmentPointsThisMonth = 0;
     topupPointsAgg.forEach((t) => {
       const uId = t._id.toString();
       const extra = t.pts || 0;
       userPointsMap[uId] = (userPointsMap[uId] || 0) + extra;
-      totalPointsThisMonth += extra;
+      adjustmentPointsThisMonth += extra;
     });
 
-    // 6. Estimated Point Price
+    const totalPointsThisMonth = Math.max(0, mealPointsThisMonth + adjustmentPointsThisMonth);
+
+    // 6. Estimated Point Price (for this month)
     const estimatedPointPrice = totalPointsThisMonth > 0 && currentAllocationBudget > 0
       ? Number((currentAllocationBudget / totalPointsThisMonth).toFixed(2))
       : 0;
 
-    // All-time points consumed up to today
+    // 7. Build Monthly Points History (each month separately, especially previous months)
+    const [mealByMonthAgg, adjByMonthAgg, closedAllocations] = await Promise.all([
+      MealRequest.aggregate([
+        { $match: { status: { $ne: 'cancelled' } } },
+        {
+          $group: {
+            _id: { $dateToString: { format: '%Y-%m', date: '$date' } },
+            mealPoints: { $sum: '$totalPoints' },
+            orderCount: { $sum: 1 },
+          },
+        },
+      ]),
+      Topup.aggregate([
+        { $match: { type: 'points_adjustment' } },
+        {
+          $group: {
+            _id: {
+              $ifNull: [
+                '$month',
+                { $dateToString: { format: '%Y-%m', date: '$createdAt' } },
+              ],
+            },
+            adjustmentPoints: { $sum: '$points' },
+          },
+        },
+      ]),
+      MonthlyAllocation.find({ status: 'closed' }).sort({ dateFrom: -1 }).lean(),
+    ]);
+
+    const monthHistoryMap: Record<string, {
+      month: string;
+      mealPoints: number;
+      adjustmentPoints: number;
+      orderCount: number;
+      isSettled: boolean;
+      pointPrice?: number;
+      totalBudget?: number;
+    }> = {};
+
+    const ensureMonthEntry = (mKey: string) => {
+      if (!monthHistoryMap[mKey]) {
+        monthHistoryMap[mKey] = {
+          month: mKey,
+          mealPoints: 0,
+          adjustmentPoints: 0,
+          orderCount: 0,
+          isSettled: false,
+        };
+      }
+      return monthHistoryMap[mKey];
+    };
+
+    mealByMonthAgg.forEach((row) => {
+      if (!row._id) return;
+      const entry = ensureMonthEntry(row._id);
+      entry.mealPoints += row.mealPoints || 0;
+      entry.orderCount += row.orderCount || 0;
+    });
+
+    adjByMonthAgg.forEach((row) => {
+      if (!row._id) return;
+      const entry = ensureMonthEntry(row._id);
+      entry.adjustmentPoints += row.adjustmentPoints || 0;
+    });
+
+    closedAllocations.forEach((alloc: any) => {
+      if (!alloc.dateFrom) return;
+      const mKey = new Date(alloc.dateFrom).toISOString().slice(0, 7);
+      const entry = ensureMonthEntry(mKey);
+      entry.isSettled = true;
+      entry.pointPrice = alloc.pointPrice;
+      entry.totalBudget = alloc.totalBudget;
+    });
+
+    const formatMonthLabel = (mKey: string) => {
+      const [y, m] = mKey.split('-').map(Number);
+      if (!y || !m) return mKey;
+      return new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString('en-US', {
+        month: 'long',
+        year: 'numeric',
+        timeZone: 'UTC',
+      });
+    };
+
+    const previousMonthsHistory = Object.values(monthHistoryMap)
+      .filter((item) => item.month < currentSriLankaMonth)
+      .sort((a, b) => b.month.localeCompare(a.month))
+      .map((item) => ({
+        ...item,
+        label: formatMonthLabel(item.month),
+        totalPoints: Math.max(0, item.mealPoints + item.adjustmentPoints),
+      }));
+
+    // All-time points consumed up to today (kept for reference if needed)
     const now = new Date();
     const allMealToTodayAgg = await MealRequest.aggregate([
       { $match: { date: { $lte: now }, status: { $ne: 'cancelled' } } },
@@ -173,6 +270,8 @@ export async function GET(req: Request) {
         currentAllocationBudget, // This month Chammery allocation
         availableBalance, // totalStaffBalance - currentAllocationBudget
         totalPointsThisMonth,
+        mealPointsThisMonth,
+        adjustmentPointsThisMonth,
         allPointsToToday,
         allMealPointsToToday,
         allAdjustmentPointsToToday,
@@ -186,6 +285,7 @@ export async function GET(req: Request) {
         hasAllocationRecord: Boolean(allocation),
         allocationStatus: allocation?.status || 'none',
       },
+      previousMonthsHistory,
       users: userBreakdown,
     });
   } catch (error: any) {

@@ -23,12 +23,18 @@ import {
   Receipt
 } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { formatCurrency } from '@/lib/utils';
+import { formatCurrency, getSriLankaDateString } from '@/lib/utils';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 
 export default function AdminTreasuryPage() {
-  const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [month, setMonth] = useState(() => {
+    if (typeof window !== 'undefined') {
+      const urlMonth = new URLSearchParams(window.location.search).get('month');
+      if (urlMonth && /^\d{4}-\d{2}$/.test(urlMonth)) return urlMonth;
+    }
+    return getSriLankaDateString(new Date()).slice(0, 7);
+  });
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
